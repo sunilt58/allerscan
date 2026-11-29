@@ -12,8 +12,9 @@ use Illuminate\Http\Request;
 class AiLookupController extends Controller
 {
     /**
-     * The "AI is looking this up" page for a barcode that is not in the catalog. It moves on to the
-     * product by itself once a draft is ready, unless the shopper came to add a label photo.
+     * The "AI is looking this up" page for a barcode that is not in the catalog. It asks for a label photo
+     * while AI searches, and moves on to the product once the label has been read, unless the shopper
+     * came back to send another photo.
      */
     public function show(Request $request, string $barcode): View|RedirectResponse
     {
@@ -21,8 +22,8 @@ class AiLookupController extends Controller
         if (! $lookup) {
             return redirect()->route('scan');
         }
-        $addingLabel = $request->boolean('label');
-        if (! $addingLabel && ! $lookup->isWorking() && $lookup->product?->is_active) {
+        $addingLabel = $request->boolean('label') && $lookup->acceptsLabel($request->user());
+        if (! $addingLabel && $lookup->isComplete()) {
             return redirect()->route('catalog.show', $lookup->product);
         }
 
@@ -30,8 +31,8 @@ class AiLookupController extends Controller
     }
 
     /**
-     * A signed-in shopper's photo of the ingredients label, read by AI in the background. Products the team
-     * has already checked are not changed.
+     * A shopper's photo of the ingredients label, read by AI in the background. No account is needed for
+     * the first one (see AiLookup::acceptsLabel), and each photo counts toward the daily limits.
      */
     public function storeLabel(Request $request, string $barcode, UnregisteredProductLookup $lookups): RedirectResponse
     {
@@ -41,10 +42,7 @@ class AiLookupController extends Controller
             'photo' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,heic,heif', 'max:8192'],
         ]);
         $back = redirect()->route('scan.pending', ['barcode' => $barcode]);
-        if ($lookup->product && ! $lookup->product->isAiDraft()) {
-            return redirect()->route('catalog.show', $lookup->product);
-        }
-        if ($lookup->label_status === 'reading') {
+        if (! $lookup->acceptsLabel($request->user())) {
             return $back;
         }
         if (! $lookups->isAvailable() || ! $lookups->takeDailyAllowance($request)) {

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ReadProductLabel;
 use App\Jobs\ResearchUnregisteredProduct;
 use App\Livewire\AiLookupStatus;
 use App\Livewire\ProductManager;
@@ -17,6 +18,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class AiProductResearchTest extends TestCase
@@ -131,7 +133,7 @@ class AiProductResearchTest extends TestCase
         $this->assertSame('not_found', $lookup->fresh()->status);
         $this->assertFalse(Product::where('barcode', self::BARCODE)->exists());
         $this->get(route('scan.pending', ['barcode' => self::BARCODE]))->assertOk()
-            ->assertSee('AI couldn’t find this product on the web.')->assertSee('Sign in to send a photo of the ingredients label');
+            ->assertSee('AI couldn’t find this product on the web.')->assertSee('Send the label photo');
     }
 
     public function test_a_gemini_answer_for_a_different_barcode_or_without_sources_is_not_used(): void
@@ -196,19 +198,112 @@ class AiProductResearchTest extends TestCase
             ->assertJsonPath('data.ai_sources.0.url', 'https://shop.example/item');
     }
 
-    public function test_the_status_checks_while_ai_works_and_then_opens_the_product(): void
+    public function test_the_label_photo_is_requested_while_ai_searches_and_after_it_finds_the_product(): void
     {
         $lookup = AiLookup::create(['barcode' => self::BARCODE, 'status' => 'searching']);
-        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertSee('AI is looking up this product…')->assertNoRedirect();
+        $page = route('scan.pending', ['barcode' => self::BARCODE]);
 
-        $product = Product::factory()->aiDraft()->create(['barcode' => self::BARCODE]);
+        $this->get($page)->assertOk()->assertSee('AI is looking up this product…')
+            ->assertSee('Please photograph the ingredients label')->assertSee('Send the label photo');
+
+        // Finding the product on the web doesn't interrupt a shopper who is taking the photo.
+        $product = Product::factory()->aiDraft()->create(['barcode' => self::BARCODE, 'name_en' => 'Web snack']);
         $lookup->update(['status' => 'found', 'product_id' => $product->id]);
-
-        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertRedirect(route('catalog.show', $product));
-        $this->get(route('scan.pending', ['barcode' => self::BARCODE]))->assertRedirect(route('catalog.show', $product));
+        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertNoRedirect()
+            ->assertSee('Web snack')->assertSee(route('catalog.show', $product));
+        $this->get($page)->assertOk()->assertSee('Send the label photo');
     }
 
-    public function test_a_signed_in_shopper_can_send_a_label_photo_that_ai_reads_and_then_deletes(): void
+    public function test_the_product_opens_once_the_label_is_read_and_the_search_is_done(): void
+    {
+        $product = Product::factory()->aiDraft()->create(['barcode' => self::BARCODE]);
+        $lookup = AiLookup::create(['barcode' => self::BARCODE, 'status' => 'searching', 'label_status' => 'found', 'product_id' => $product->id]);
+        $page = route('scan.pending', ['barcode' => self::BARCODE]);
+
+        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertNoRedirect()
+            ->assertSee('AI read the label photo.')->assertDontSee('Please take the label photo below');
+        $this->get($page)->assertOk()->assertDontSee('Please photograph the ingredients label');
+
+        $lookup->update(['status' => 'not_found']);
+        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertRedirect(route('catalog.show', $product));
+        $this->get($page)->assertRedirect(route('catalog.show', $product));
+
+        // A signed-in shopper can come back to send a better photo; a guest can't replace this one.
+        $this->get($page.'?label=1')->assertRedirect(route('catalog.show', $product));
+        $this->actingAs(User::factory()->create());
+        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE, 'addingLabel' => true])->assertNoRedirect();
+        $this->get($page.'?label=1')->assertOk()->assertSee('Please photograph the ingredients label');
+    }
+
+    public function test_a_photo_that_cannot_be_read_brings_the_form_back(): void
+    {
+        $lookup = AiLookup::create(['barcode' => self::BARCODE, 'status' => 'not_found', 'label_status' => 'reading']);
+        $page = route('scan.pending', ['barcode' => self::BARCODE]);
+        $status = Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertNoRedirect();
+
+        $lookup->update(['label_status' => 'not_label']);
+
+        $status->call('$refresh')->assertRedirect($page);
+        $this->get($page)->assertOk()
+            ->assertSee('The label couldn’t be read.')->assertSee('Send the label photo');
+    }
+
+    public static function finishingOrders(): array
+    {
+        return ['web research first' => [['web', 'label']], 'label photo first' => [['label', 'web']]];
+    }
+
+    /**
+     * @param  list<string>  $order
+     */
+    #[DataProvider('finishingOrders')]
+    public function test_web_details_and_label_allergens_combine_the_same_in_either_order(array $order): void
+    {
+        $product = $this->finishInOrder($order, ['wheat', 'soy']);
+
+        $this->assertSame(['ai_draft', 'Web name', 'Snacks', '🍪', '80g'], [$product->information_status, $product->name_en, $product->category, $product->icon, $product->size]);
+        $this->assertEqualsCanonicalizing(['wheat', 'soy'], $product->allergens->pluck('code')->all());
+        $this->assertSame('label source', $product->source);
+        $this->assertSame('https://shop.example/item', $product->ai_sources[0]['url']);
+    }
+
+    /**
+     * @param  list<string>  $order
+     */
+    #[DataProvider('finishingOrders')]
+    public function test_a_label_photo_without_allergens_never_removes_allergens_found_on_the_web(array $order): void
+    {
+        $product = $this->finishInOrder($order, []);
+
+        $this->assertSame(['milk'], $product->allergens->pluck('code')->all());
+        $this->assertSame('web source', $product->source);
+    }
+
+    /**
+     * @param  list<string>  $order
+     * @param  list<string>  $labelAllergens
+     */
+    private function finishInOrder(array $order, array $labelAllergens): Product
+    {
+        $lookup = AiLookup::create(['barcode' => self::BARCODE, 'status' => 'searching', 'label_status' => 'reading']);
+        $lookups = app(UnregisteredProductLookup::class);
+        foreach ($order as $step) {
+            // Each job starts with its own copy of the lookup, as on the queue.
+            $copy = AiLookup::findOrFail($lookup->id);
+            match ($step) {
+                'web' => $lookups->saveWebResult($copy, [
+                    'name_ja' => 'Webの名前', 'name_en' => 'Web name', 'size' => '80g', 'category' => 'Snacks', 'allergen_codes' => ['milk'],
+                    'source' => 'web source', 'sources' => [['title' => 'shop.example', 'url' => 'https://shop.example/item']],
+                ]),
+                'label' => $lookups->saveLabel($copy, ['name_ja' => 'ラベルの名前', 'allergen_codes' => $labelAllergens, 'source' => 'label source']),
+            };
+        }
+        $this->assertSame(['found', 'found'], [$lookup->fresh()->status, $lookup->fresh()->label_status]);
+
+        return Product::with('allergens')->where('barcode', self::BARCODE)->firstOrFail();
+    }
+
+    public function test_a_guest_can_send_a_label_photo_that_ai_reads_and_then_deletes(): void
     {
         Storage::fake('local');
         Http::fake(['generativelanguage.googleapis.com/*gemini-3.8-flash*' => Http::response($this->geminiAnswer([
@@ -218,9 +313,7 @@ class AiProductResearchTest extends TestCase
         AiLookup::factory()->notFound()->create(['barcode' => self::BARCODE]);
         $photo = UploadedFile::fake()->image('label.jpg', 800, 600);
 
-        $this->post(route('scan.label', ['barcode' => self::BARCODE]), ['photo' => $photo])->assertRedirect('/login');
-        $this->actingAs(User::factory()->create())
-            ->post(route('scan.label', ['barcode' => self::BARCODE]), ['photo' => UploadedFile::fake()->create('notes.pdf', 10, 'application/pdf')])
+        $this->post(route('scan.label', ['barcode' => self::BARCODE]), ['photo' => UploadedFile::fake()->create('notes.pdf', 10, 'application/pdf')])
             ->assertSessionHasErrors('photo');
         $this->post(route('scan.label', ['barcode' => self::BARCODE]), ['photo' => $photo])
             ->assertRedirect(route('scan.pending', ['barcode' => self::BARCODE]));
@@ -233,6 +326,43 @@ class AiProductResearchTest extends TestCase
         $this->assertSame([], Storage::disk('local')->allFiles());
         Http::assertSent(fn (Request $request) => isset($request['contents'][0]['parts'][0]['inline_data']['data'])
             && $request['generationConfig']['responseMimeType'] === 'application/json');
+    }
+
+    public function test_only_signed_in_shoppers_can_replace_a_label_that_was_already_read(): void
+    {
+        Queue::fake();
+        Storage::fake('local');
+        $product = Product::factory()->aiDraft()->create(['barcode' => self::BARCODE]);
+        $lookup = AiLookup::create(['barcode' => self::BARCODE, 'status' => 'found', 'label_status' => 'found', 'allergens_from_label' => true, 'product_id' => $product->id]);
+        $send = fn () => $this->post(route('scan.label', ['barcode' => self::BARCODE]), ['photo' => UploadedFile::fake()->image('label.jpg')])
+            ->assertRedirect(route('scan.pending', ['barcode' => self::BARCODE]));
+
+        $send();
+        // Also after a signed-in shopper's newer photo couldn't be read: the earlier label still counts.
+        $lookup->update(['label_status' => 'not_label']);
+        $send();
+        Queue::assertNothingPushed();
+        $this->assertSame([], Storage::disk('local')->allFiles());
+
+        $this->actingAs(User::factory()->create());
+        $send();
+        Queue::assertPushed(ReadProductLabel::class, 1);
+    }
+
+    public function test_guest_label_photos_stop_at_the_daily_limit(): void
+    {
+        Queue::fake();
+        Storage::fake('local');
+        config(['allerscan.ai.per_person_daily_limit' => 1]);
+        foreach ([self::BARCODE, '4900000000016'] as $barcode) {
+            AiLookup::factory()->notFound()->create(['barcode' => $barcode]);
+        }
+
+        $this->post(route('scan.label', ['barcode' => self::BARCODE]), ['photo' => UploadedFile::fake()->image('label.jpg')])->assertSessionHasNoErrors();
+        $this->post(route('scan.label', ['barcode' => '4900000000016']), ['photo' => UploadedFile::fake()->image('label.jpg')])->assertSessionHasErrors('photo');
+
+        Queue::assertPushed(ReadProductLabel::class, 1);
+        $this->assertCount(1, Storage::disk('local')->allFiles());
     }
 
     public function test_the_team_is_told_about_ai_drafts_and_confirms_them_after_checking_the_label(): void

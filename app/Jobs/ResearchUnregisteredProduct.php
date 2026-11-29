@@ -27,25 +27,24 @@ class ResearchUnregisteredProduct implements ShouldQueue
 
     public function handle(ProductResearcher $researcher, OpenFoodFacts $openFoodFacts, UnregisteredProductLookup $lookups): void
     {
-        if (! in_array($this->lookup->status, ['pending', 'searching'], true)) {
+        if (! $this->lookup->isSearching()) {
             return;
         }
         $this->lookup->update(['status' => 'searching', 'error' => null]);
 
         $found = $researcher->researchBarcode($this->lookup->barcode);
         if ($found['found'] ?? false) {
-            $lookups->saveDraft($this->lookup, [
+            $lookups->saveWebResult($this->lookup, [
                 ...$found,
                 'source' => 'AI推定（Gemini・Web検索）'.($found['evidence'] !== '' ? ': '.$found['evidence'] : ''),
             ]);
-            $this->lookup->update(['status' => 'found']);
 
             return;
         }
 
         $openFood = $openFoodFacts->lookup($this->lookup->barcode);
         if ($openFood['found'] ?? false) {
-            $lookups->saveDraft($this->lookup, [
+            $lookups->saveWebResult($this->lookup, [
                 'name_ja' => (string) ($openFood['name_ja'] ?: $openFood['name_en']),
                 'name_en' => (string) ($openFood['name_en'] ?: $openFood['name_ja']),
                 'size' => (string) $openFood['size'],
@@ -53,7 +52,6 @@ class ResearchUnregisteredProduct implements ShouldQueue
                 'source' => 'AI推定（Open Food Facts の下書き）',
                 'sources' => [['title' => 'Open Food Facts', 'url' => 'https://world.openfoodfacts.org/product/'.rawurlencode($this->lookup->barcode)]],
             ]);
-            $this->lookup->update(['status' => 'found']);
 
             return;
         }

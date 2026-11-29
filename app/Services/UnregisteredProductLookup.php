@@ -8,6 +8,7 @@ use App\Models\Allergen;
 use App\Models\Product;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 
@@ -87,38 +88,85 @@ class UnregisteredProductLookup
     }
 
     /**
-     * Saves an AI estimate as an active "ai_draft" product, or updates the lookup's existing draft.
+     * Saves what the web research found. Allergens already read from a label photo are kept.
      *
-     * @param  array{name_ja?: string, name_en?: string, size?: string, category?: string, allergen_codes: list<string>, source: string, sources?: list<array{title: string, url: string}>}  $draft
+     * @param  array{name_ja: string, name_en: string, size: string, category?: string, allergen_codes: list<string>, source: string, sources: list<array{title: string, url: string}>}  $result
      */
-    public function saveDraft(AiLookup $lookup, array $draft): Product
+    public function saveWebResult(AiLookup $lookup, array $result): void
     {
-        return DB::transaction(function () use ($lookup, $draft): Product {
-            $product = Product::lockForUpdate()->where('barcode', $lookup->barcode)->first();
-            if ($product && ! $product->isAiDraft()) {
-                $lookup->update(['product_id' => $product->id]);
-
-                return $product;
-            }
-            $product ??= new Product(['barcode' => $lookup->barcode, 'price' => 0, 'tax_rate' => 8, 'is_demo' => false]);
-            $category = $draft['category'] ?? $product->category ?? 'Food';
+        $this->updateDraft($lookup, ['status' => 'found'], function (Product $product, AiLookup $current) use ($result): ?array {
+            $category = $result['category'] ?? 'Food';
             $product->fill([
-                'name_ja' => filled($draft['name_ja'] ?? null) ? $draft['name_ja'] : ($product->name_ja ?? "商品（{$lookup->barcode}）"),
-                'name_en' => filled($draft['name_en'] ?? null) ? $draft['name_en'] : ($product->name_en ?? "Product {$lookup->barcode}"),
-                'size' => filled($draft['size'] ?? null) ? $draft['size'] : ($product->size ?? ''),
+                ...array_filter(Arr::only($result, ['name_ja', 'name_en', 'size']), filled(...)),
                 'category' => $category,
-                'icon' => $product->exists ? $product->icon : self::ICONS[$category],
+                'icon' => self::ICONS[$category],
+                'ai_sources' => $result['sources'],
+            ]);
+            if ($current->allergens_from_label) {
+                return null;
+            }
+            $product->source = mb_substr($result['source'], 0, 255);
+
+            return $result['allergen_codes'];
+        });
+    }
+
+    /**
+     * Saves what a label photo showed. Its allergens replace the web research's, but a photo without any,
+     * which may have missed the allergen text, never removes allergens. Its name is used only until the
+     * web research finds one.
+     *
+     * @param  array{name_ja: string, allergen_codes: list<string>, source: string}  $label
+     */
+    public function saveLabel(AiLookup $lookup, array $label): void
+    {
+        $hasAllergens = $label['allergen_codes'] !== [];
+        $finished = ['label_status' => 'found'] + ($hasAllergens ? ['allergens_from_label' => true] : []);
+        $this->updateDraft($lookup, $finished, function (Product $product, AiLookup $current) use ($label, $hasAllergens): ?array {
+            if ($current->status !== 'found' && $label['name_ja'] !== '') {
+                $product->fill(['name_ja' => $label['name_ja'], 'name_en' => $label['name_ja']]);
+            }
+            if ($hasAllergens || ! $product->exists) {
+                $product->source = mb_substr($label['source'], 0, 255);
+            }
+
+            return $hasAllergens ? $label['allergen_codes'] : null;
+        });
+    }
+
+    /**
+     * Changes the barcode's "ai_draft" product, creating it if needed, and records the finished step with
+     * it. The lookup is locked because the web research and the label photo can finish at the same time.
+     *
+     * @param  array<string, mixed>  $finished
+     * @param  callable(Product, AiLookup): (list<string>|null)  $change  Returns the new allergen codes, or null to keep them.
+     */
+    private function updateDraft(AiLookup $lookup, array $finished, callable $change): void
+    {
+        DB::transaction(function () use ($lookup, $finished, $change): void {
+            $current = AiLookup::lockForUpdate()->findOrFail($lookup->id);
+            $product = Product::lockForUpdate()->where('barcode', $current->barcode)->first() ?? new Product([
+                'barcode' => $current->barcode,
+                'name_ja' => "商品（{$current->barcode}）",
+                'name_en' => "Product {$current->barcode}",
+                'size' => '',
+                'category' => 'Food',
+                'icon' => self::ICONS['Food'],
+                'price' => 0,
+                'tax_rate' => 8,
                 'information_status' => 'ai_draft',
-                'source' => mb_substr($draft['source'], 0, 255),
-                'ai_sources' => $draft['sources'] ?? $product->ai_sources,
-                'verified_at' => null,
+                'is_demo' => false,
                 'is_active' => true,
             ]);
-            $product->save();
-            $product->allergens()->sync(Allergen::whereIn('code', $draft['allergen_codes'])->pluck('id'));
-            $lookup->update(['product_id' => $product->id]);
-
-            return $product;
+            if ($product->isAiDraft()) {
+                $allergenCodes = $change($product, $current);
+                $product->save();
+                if ($allergenCodes !== null) {
+                    $product->allergens()->sync(Allergen::whereIn('code', $allergenCodes)->pluck('id'));
+                }
+            }
+            $current->update([...$finished, 'product_id' => $product->id]);
         });
+        $lookup->refresh();
     }
 }

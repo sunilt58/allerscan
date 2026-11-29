@@ -1996,6 +1996,10 @@ body.shopper-app {
     gap: 18px;
     padding-bottom: 30px;
 }
+.ai-statuses {
+    display: grid;
+    gap: 12px;
+}
 .ai-status {
     display: flex;
     align-items: flex-start;

@@ -13,7 +13,8 @@ use Throwable;
 
 /**
  * Reads the allergen statement from a shopper's photo of a package label with Gemini, saves it as the
- * product's "ai_draft" allergens, and deletes the photo. The label wins over what the web search found.
+ * product's "ai_draft" allergens, and deletes the photo. It can run before, during or after the web
+ * research (see UnregisteredProductLookup::saveLabel).
  */
 class ReadProductLabel implements ShouldQueue
 {
@@ -47,13 +48,11 @@ class ReadProductLabel implements ShouldQueue
 
             return;
         }
-        $lookups->saveDraft($this->lookup, [
+        $lookups->saveLabel($this->lookup, [
             'name_ja' => $label['name_ja'],
-            'name_en' => $label['name_ja'],
             'allergen_codes' => $label['allergen_codes'],
             'source' => 'AI推定（Gemini・ラベル写真）'.($label['statement'] !== '' ? ': '.$label['statement'] : ''),
         ]);
-        $this->lookup->update(['label_status' => 'found']);
     }
 
     public function failed(?Throwable $exception): void

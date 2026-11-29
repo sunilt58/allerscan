@@ -8,8 +8,9 @@ use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 /**
- * Shows the progress of AI research for an unregistered barcode, checking every few seconds while it
- * runs, and opens the product page once a draft is ready.
+ * Shows the progress of the web research and the label photo for an unregistered barcode, checking every
+ * few seconds while either runs. It opens the product once the label has been read; until then it stays,
+ * so that a shopper taking the photo isn't interrupted.
  */
 class AiLookupStatus extends Component
 {
@@ -19,12 +20,19 @@ class AiLookupStatus extends Component
     #[Locked]
     public bool $addingLabel = false;
 
+    #[Locked]
+    public bool $readingLabel = false;
+
     public function render(): View
     {
         $lookup = AiLookup::with('product')->where('barcode', $this->barcode)->firstOrFail();
-        if (! $lookup->isWorking() && $lookup->product?->is_active && ($lookup->label_status === 'found' || ! $this->addingLabel)) {
+        if (! $this->addingLabel && $lookup->isComplete()) {
             $this->redirectRoute('catalog.show', $lookup->product);
+        } elseif ($this->readingLabel && in_array($lookup->label_status, ['not_label', 'failed'], true)) {
+            // The photo form is outside this component; reload the page to show it again for another try.
+            $this->redirectRoute('scan.pending', ['barcode' => $this->barcode]);
         }
+        $this->readingLabel = $lookup->label_status === 'reading';
 
         return view('livewire.ai-lookup-status', ['lookup' => $lookup]);
     }

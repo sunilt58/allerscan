@@ -24,6 +24,8 @@ Route::middleware('cache.headers:no_store;private')->group(function () {
 
 Route::get('/language/{locale}', LanguageController::class)->whereIn('locale', config('app.supported_locales'))->name('language');
 
+Route::post('/scan/pending/{barcode}/label', [AiLookupController::class, 'storeLabel'])->where('barcode', '[A-Za-z0-9-]{1,50}')->middleware('throttle:10,1')->name('scan.label');
+
 Route::middleware('guest')->group(function () {
     Route::view('/login', 'auth.login')->name('login');
     Route::post('/login', [AuthController::class, 'store'])->middleware('throttle:10,1');
@@ -36,7 +38,6 @@ Route::middleware('auth')->group(function () {
         Route::view('/suggestions', 'admin.suggestions')->middleware('suggestions')->name('admin.suggestions');
     });
     Route::post('/suggest', [SuggestionController::class, 'store'])->middleware(['suggestions', 'throttle:10,1'])->name('suggest.store');
-    Route::post('/scan/pending/{barcode}/label', [AiLookupController::class, 'storeLabel'])->where('barcode', '[A-Za-z0-9-]{1,50}')->middleware('throttle:10,1')->name('scan.label');
     Route::put('/account/preferences', [AccountController::class, 'updatePreferences'])->middleware('throttle:60,1')->name('account.preferences');
     Route::delete('/account', [AccountController::class, 'destroy'])->middleware('throttle:10,1')->name('account.destroy');
     Route::post('/logout', [AuthController::class, 'destroy'])->name('logout');
