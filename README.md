@@ -24,8 +24,9 @@ The local `.env` uses a dedicated MySQL user with access only to `allerscan` and
 - Japanese/English speech with selectable device voices, preview, and stop controls.
 - Forest, Ocean, and Midnight themes, high contrast, larger text, keyboard access, and mobile navigation.
 - Installable web app manifest, home-screen icons, and an offline reconnect page. Product/allergen responses are not cached by the service worker.
-- Suggestion page where signed-in shoppers propose a missing product or allergen and follow what happened to it.
-- A separate team area (`/admin`) with its own layout: catalog create/edit/archive/restore, and a review list for shopper suggestions with a waiting-count badge and notice.
+- AI lookup for unregistered barcodes, with a label photo for the allergens (see **AI lookup for unregistered barcodes**).
+- A suggestion page where signed-in shoppers propose a missing product or allergen. It is switched off for now (`SUGGESTIONS_ENABLED=false`).
+- A separate team area (`/admin`) with its own layout: catalog create/edit/archive/restore, a review list for AI-registered products, and a review list for shopper suggestions when they are switched on.
 
 Without an account, allergen selections and saved product IDs live in this browser's local storage and are never sent to the database. With an account they are stored on the server (`allergen_user` and `product_user`) and mirrored into the browser: right after signing in, the browser's lists are merged into the account; after that the account is the source of truth, and signing out clears them from the browser. Theme, text size, and voices always stay in the browser.
 
@@ -52,6 +53,8 @@ php artisan allerscan:team teammate@example.com --remove # revoke
 ```
 
 ## Suggestions
+
+The suggestion box is switched off for now: its pages, links and API return 404 while saved suggestions are kept. Set `SUGGESTIONS_ENABLED=true` in `.env` to turn it back on.
 
 Signed-in shoppers can suggest a product (barcode, names, size, category, allergens seen on the package) or an allergen missing from the list at `/suggest`; a "product not found" scan links there with the barcode filled in. Nothing suggested is public. In **Suggestions**, the team either dismisses a suggestion or:
 
@@ -80,7 +83,7 @@ The Android and iPhone app uses the same accounts, catalog, and suggestions as t
 | POST | `/api/v1/logout` | ✓ | Sign out this device |
 | DELETE | `/api/v1/me` | ✓ | Delete the account (`password` required) |
 
-Products include both language names, `information_status` (`recorded` or `unknown`), `is_sample`, and their `allergens`. **An `unknown` product must be shown as "information unconfirmed", never as allergen-free**, and an empty allergen list never means a product is safe. Validation errors return 422 with an `errors` object; a missing or expired token returns 401.
+Products include both language names, `information_status` (`recorded`, `unknown`, or `ai_draft`), `is_sample`, their `allergens`, and `ai_sources` (pages an AI estimate was based on). **An `unknown` product must be shown as "information unconfirmed", never as allergen-free. An `ai_draft` product is an AI estimate the team hasn't checked: show its allergens with a warning.** An empty allergen list never means a product is safe. Validation errors return 422 with an `errors` object; a missing or expired token returns 401.
 
 Phones can only reach the API at an HTTPS address that is online (iPhone blocks plain HTTP by default), so test against a deployed site or a `herd share` link rather than `allerscan.test`.
 
@@ -88,7 +91,7 @@ Phones can only reach the API at an HTTPS address that is online (iPhone blocks 
 
 The team enters real products from their packaging: barcode, Japanese and English names, size, the allergens the label declares, the source (for example "Package label, photographed 2026-10-01"), and the date checked. New entries are real catalog records. Until allergens have been checked against the label, leave **Information status** as *Unknown*; shoppers then see "Information unconfirmed" rather than "None recorded".
 
-When a team member scans or types a barcode that isn't in the catalog on the shopper **Scan** page, **Register this product** opens the add-product form with the barcode filled in; shoppers see the suggestion link instead. The team's product page also has its own barcode box with a camera button: a registered (or archived) barcode opens that product for editing, and a new one opens the add-product form.
+When a team member scans or types a barcode that isn't in the catalog on the shopper **Scan** page, **Register this product** opens the add-product form with the barcode filled in. Shoppers instead get AI lookup when it is on, or a not-found message. The team's product page also has its own barcode box with a camera button: a registered (or archived) barcode opens that product for editing, and a new one opens the add-product form.
 
 The product form also takes an optional **product photo** (JPEG, PNG or WebP up to 4 MB; SVG is refused). It replaces the emoji icon on product cards, the product page, the team's list, and the app API's `image_url`. Photos are stored on the public disk in `storage/app/public/products`, so each machine needs `php artisan storage:link` once; they are not in Git.
 
@@ -98,52 +101,113 @@ In the product form, **Fill in from Open Food Facts** looks the barcode up in th
 
 An empty recorded list or no preference match never establishes that a product is allergen-free. Always check the real packaging and manufacturer information.
 
+## AI lookup for unregistered barcodes
+
+When anyone scans a real product barcode (JAN/EAN-13, EAN-8 or UPC-A with a valid check digit) that isn't in the catalog, Google Gemini looks it up on the web while the page asks for a photo of the ingredients label. Gemini reads the allergen statement from the photo, and the photo is then deleted. The result is registered automatically with the status *AI estimate (unconfirmed)*, shown everywhere with a warning and never as allergen-free. The team sees a badge and an **AI estimates only** filter in `/admin/products`, checks each product against the package label, and sets it to *Recorded*.
+
+The web search supplies the name, size and category; the label photo supplies the allergens, and a photo that shows none never removes allergens found on the web. Anyone can send the first label photo; only signed-in users can replace one that has been read. Gemini must quote the exact barcode it matched and cite a page, or its answer is ignored and Open Food Facts is tried instead. Each barcode is researched once, and searches and photos count toward daily limits per person (`AI_LOOKUP_PER_PERSON_DAILY_LIMIT`, 10) and for everyone (`AI_LOOKUP_DAILY_LIMIT`, 100). Visitors are counted by internet address, so people on the same Wi-Fi share one limit; raise it for a demo.
+
+To turn it on, create your own free API key in [Google AI Studio](https://aistudio.google.com), put it in `.env` (never in Git), and keep a queue worker running:
+
+```
+AI_LOOKUP_ENABLED=true
+GEMINI_API_KEY=your-own-key
+```
+
+It uses Gemini's free tier: Gemini 2.5 Flash with Google Search (up to 500 searches a day) and Gemini 3.8 Flash for label photos. Free-tier content may be used by Google to improve its products, which the Privacy & terms page says while AI lookup is on. Tests never use the real key.
+
 ## Another developer's machine
 
-Requirements: PHP 8.4.1+ (the locked Symfony 8 packages need it), Composer, Node 20.19+ or 22.12+ (Node 24 recommended), MySQL, and a local server — Herd (macOS/Windows) or Laragon (Windows). PHP needs the `pdo_mysql`, `pdo_sqlite`, `sqlite3`, `mbstring`, `intl`, `fileinfo`, `zip`, and `openssl` extensions.
+Each computer has its own copy of the code and its own database. Products entered on one computer, including ones registered by AI, do not appear on another.
 
-The project folder must be named `allerscan` so the site is served at `https://allerscan.test`, matching `APP_URL`.
+**Requirements:** PHP 8.4.1+ (the locked Symfony 8 packages need it), Composer, Node 20.19+ or 22.12+ (Node 24 recommended), Git, and MySQL 8+ or MariaDB 10.4+. PHP needs the `pdo_mysql`, `pdo_sqlite`, `sqlite3`, `mbstring`, `intl`, `fileinfo`, `zip`, and `openssl` extensions; Herd includes them. The project folder must be named `allerscan` so the site is served at `https://allerscan.test`, matching `APP_URL`.
 
-```sh
-composer install
-cp .env.example .env
-php artisan key:generate
-npm ci
-npm run build
-```
+### macOS: Laravel Herd + DBngin + phpMyAdmin
 
-Create an empty dedicated MySQL database named `allerscan`, configure credentials in `.env`, and then run:
+1. Install [Laravel Herd](https://herd.laravel.com) (select PHP 8.4), [DBngin](https://dbngin.com), Node.js 24, and Git.
+2. In DBngin, create and start a **MySQL** service on port 3306. Its default login is `root` with no password.
+3. In phpMyAdmin, click **New**, name the database `allerscan`, choose the collation **`utf8mb4_unicode_ci`** (other collations can garble Japanese text), and click **Create**. Do not create tables; the migrations do that.
+4. Get the code and install it:
 
-```sh
-php artisan migrate --seed
-php artisan storage:link
-herd secure allerscan
-```
-
-Use the Herd URL. `npm run dev` watches frontend edits; `npm run build` produces assets without a continuously running Node process. Do not point tests at an unrelated database.
-
-### Windows with Laragon
-
-1. Laragon's bundled PHP is often older than 8.4. Download the PHP 8.4 **Thread Safe x64** zip from windows.php.net, unzip it into `C:\laragon\bin\php\`, then select it in **Menu → PHP → Version** and enable the extensions listed above in **Menu → PHP → Extensions**. Confirm with `php -v`.
-2. If `node -v` is older than 20.19, install Node 24 LTS from nodejs.org.
-3. In Laragon's Terminal:
-
-    ```powershell
-    cd C:\laragon\www
-    git clone https://github.com/sunilt58/allerscan.git allerscan
+    ```sh
+    cd ~/Herd
+    git clone https://github.com/sunilt58/allerscan.git
     cd allerscan
+    cp .env.example .env
     composer install
-    copy .env.example .env
     php artisan key:generate
-    npm ci
-    npm run build
     ```
 
-4. **Start All**, open **Database**, and create `allerscan`. Laragon's MySQL uses `root` with an empty password, which matches `.env.example`. Then run `php artisan migrate --seed` and `php artisan storage:link`.
-5. The camera requires HTTPS: enable **Menu → Apache → SSL**, add Laragon's certificate to the Windows trust store from the same menu, restart Laragon, and open `https://allerscan.test`.
-6. Run `php artisan test --compact` to confirm the setup.
+5. In `.env`, set `DB_USERNAME` and `DB_PASSWORD` to the login you use in phpMyAdmin. The defaults (`root`, empty password) match DBngin.
+6. Create the tables, sample products and team account, and build the site:
 
-Each machine has its own database, so catalog entries made on one computer do not appear on another.
+    ```sh
+    php artisan migrate --seed
+    php artisan storage:link
+    npm ci
+    npm run build
+    herd secure allerscan
+    ```
+
+7. Start the background worker with `php artisan dev` (see **Running locally**), then open `https://allerscan.test`.
+
+### Windows: Laravel Herd + XAMPP (phpMyAdmin)
+
+DBngin is macOS-only, so on Windows use [XAMPP](https://www.apachefriends.org) just for its database (MariaDB) and phpMyAdmin; Herd serves the site.
+
+1. Install [Laravel Herd for Windows](https://herd.laravel.com) (select PHP 8.4), XAMPP, Node.js 24, and [Git for Windows](https://git-scm.com).
+2. In the XAMPP Control Panel, start **Apache** (needed only for phpMyAdmin) and **MySQL**. If MySQL won't start, another program is using port 3306.
+3. Open `http://localhost/phpmyadmin`, click **New**, name the database `allerscan`, choose **`utf8mb4_unicode_ci`**, and click **Create**.
+4. In PowerShell:
+
+    ```powershell
+    cd $HOME\Herd
+    git clone https://github.com/sunilt58/allerscan.git
+    cd allerscan
+    copy .env.example .env
+    composer install
+    php artisan key:generate
+    ```
+
+5. XAMPP's database is MariaDB, so in `.env` set:
+
+    ```
+    DB_CONNECTION=mariadb
+    DB_DATABASE=allerscan
+    DB_USERNAME=root
+    DB_PASSWORD=
+    ```
+
+6. Create the tables and build the site:
+
+    ```powershell
+    php artisan migrate --seed
+    npm ci
+    npm run build
+    herd secure allerscan
+    ```
+
+7. Product photos need a link that Windows only lets administrators create. Open PowerShell **as administrator** (or turn on **Settings → System → For developers → Developer Mode**), go to the project folder, and run `php artisan storage:link`. Without it, product photos don't show.
+8. Start the background worker with `php artisan dev` (see **Running locally**), then open `https://allerscan.test`.
+9. Run `php artisan test --compact` once. The app has been developed on macOS with MySQL, so this confirms it works with Windows and MariaDB. If MariaDB causes problems, install MySQL Community Server 8.4 instead and use `DB_CONNECTION=mysql`.
+
+### Running locally
+
+AI research and label photos run in the background, so a queue worker must be running (`QUEUE_CONNECTION=database`). `php artisan dev` runs one together with the other development processes. If it doesn't work on your computer, run `php artisan queue:work` in its own terminal and keep it open; Herd serves the site itself. Restart the worker after pulling new code. One worker handles one job at a time, so a second `php artisan queue:work` lets a web search and a label photo run together.
+
+Sign in to the team area with `admin@allerscan.test` and the `ADMIN_PASSWORD` in `.env` (see **Catalog management**). `npm run dev` watches frontend edits; `npm run build` produces assets without a continuously running Node process.
+
+### After pulling new code
+
+```sh
+git pull
+composer install
+npm ci
+npm run build
+php artisan migrate
+```
+
+Then restart `php artisan dev` or the queue worker.
 
 ## Code map
 
@@ -151,6 +215,7 @@ Each machine has its own database, so catalog entries made on one computer do no
 - `app/Livewire/ProductManager.php`: admin catalog editing and validation.
 - `app/Http/Controllers/AccountController.php`: registration, synced allergens and saved products, account deletion.
 - `app/Http/Controllers/SuggestionController.php` and `app/Livewire/SuggestionReview.php`: shopper suggestions and the team's review list.
+- `app/Services/UnregisteredProductLookup.php`, `ProductResearcher.php`, `Gemini.php`, `app/Jobs/`, `app/Http/Controllers/AiLookupController.php` and `app/Livewire/AiLookupStatus.php`: AI lookup, label photos, and the waiting page.
 - `routes/api.php`, `app/Http/Controllers/Api/V1/`, and `app/Http/Resources/`: the smartphone app API. Registration and suggestion rules are shared with the website through `app/Http/Requests/`.
 - `resources/views/components/admin-layout.blade.php` and `resources/css/admin.css`: the team area's layout.
 - `resources/views/`: shopper pages, shared components, settings, and admin management.
