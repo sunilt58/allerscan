@@ -121,6 +121,56 @@ test("search and manual barcode lookup handle missing products and camera denial
     ).toBeVisible();
 });
 
+test("a product AI has just registered opens at its allergens and reads them aloud", async ({
+    page,
+}) => {
+    await page.addInitScript(() => {
+        window.spoken = [];
+        // Phones refuse to speak without a tap; the "speech-blocked" flag imitates that.
+        speechSynthesis.speak = (utterance) => {
+            if (localStorage.getItem("speech-blocked")) return;
+            window.spoken.push(utterance.text);
+            utterance.onstart?.();
+        };
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/scan/lookup?barcode=DEMO001");
+    const productUrl = page.url();
+
+    await page.goto(`${productUrl}?new=1`);
+    await expect.poll(() => page.evaluate(() => window.spoken.length)).toBe(1);
+    expect(await page.evaluate(() => window.spoken[0])).toContain(
+        "Everyday milk",
+    );
+    expect(page.url()).toBe(productUrl);
+    // The page scrolls smoothly, and a short page can't bring the allergens right to the top.
+    await expect
+        .poll(() =>
+            page.evaluate(() => {
+                const top = document
+                    .querySelector(".recorded-allergens")
+                    .getBoundingClientRect().top;
+                return scrollY > 0 && top >= 0 && top < innerHeight / 3;
+            }),
+        )
+        .toBe(true);
+
+    await page.evaluate(() => localStorage.setItem("speech-blocked", "1"));
+    await page.goto(`${productUrl}?new=1`);
+    const readButton = page.getByRole("button", {
+        name: "English",
+        exact: true,
+    });
+    await expect(readButton).toHaveClass(/needs-attention/);
+    await expect(page.locator("[data-speech-status]")).toHaveText(
+        "Tap the button to hear the allergens.",
+    );
+    await page.evaluate(() => localStorage.removeItem("speech-blocked"));
+    await readButton.click();
+    await expect(readButton).not.toHaveClass(/needs-attention/);
+    expect(await page.evaluate(() => window.spoken.length)).toBe(1);
+});
+
 test("catalog results update while typing a partial name", async ({ page }) => {
     await page.goto("/");
     await page.locator("#product-search").pressSequentially("みるく");

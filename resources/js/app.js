@@ -471,7 +471,7 @@ function stopSpeech() {
     currentUtterance = null;
 }
 // onBlocked runs when the browser refuses to speak without a tap (for example iPhone Safari after a scan).
-function speakMessage(message, lang, voice = null) {
+function speakMessage(message, lang, voice = null, onBlocked = null) {
     const status = document.querySelector("[data-speech-status]");
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
         if (status)
@@ -486,21 +486,34 @@ function speakMessage(message, lang, voice = null) {
     utterance.voice = voice || pickVoice(lang);
     utterance.rate = 0.95;
     currentUtterance = utterance;
+    let started = false;
+    utterance.onstart = () => {
+        started = true;
+        document
+            .querySelectorAll("[data-read-product].needs-attention")
+            .forEach((button) => button.classList.remove("needs-attention"));
+    };
     utterance.onend = () => {
         if (currentUtterance === utterance) {
             currentUtterance = null;
             if (status) status.textContent = t("Finished reading.");
         }
     };
-    utterance.onerror = () => {
+    utterance.onerror = (event) => {
         if (currentUtterance !== utterance) return;
-        if (status)
+        if (event.error === "not-allowed" && onBlocked) onBlocked();
+        else if (status)
             status.textContent = t(
                 "Unable to read aloud. Try another voice in Settings.",
             );
     };
     if (status) status.textContent = t("Reading product information…");
     speechTimer = setTimeout(() => speechSynthesis.speak(utterance), 100);
+    // iPhone Safari stays silent, with no error, when speech wasn't started by a tap.
+    if (onBlocked)
+        setTimeout(() => {
+            if (!started && currentUtterance === utterance) onBlocked();
+        }, 2500);
 }
 for (const button of document.querySelectorAll("[data-read-product]")) {
     button.addEventListener("click", () => {
@@ -570,8 +583,34 @@ for (const button of document.querySelectorAll("[data-read-product]")) {
                 ? "記録にないアレルゲンが含まれる可能性があります。必ず実際の商品表示とメーカー情報を確認してください。"
                 : "Records may be incomplete. This does not mean allergen-free. Always check the actual package label and manufacturer information.",
         );
-        speakMessage(parts.join(". "), lang);
+        speakMessage(parts.join(". "), lang, null, button.onSpeechBlocked);
+        button.onSpeechBlocked = null;
     });
+}
+// A product AI has just registered (?new=1) opens at its allergens and reads them aloud in the display
+// language. Phones usually block speech that no tap started; then the read button asks for one tap.
+const productUrl = new URL(location.href);
+if (
+    productUrl.searchParams.get("new") === "1" &&
+    document.querySelector("[data-product-detail]")
+) {
+    productUrl.searchParams.delete("new");
+    history.replaceState(null, "", productUrl.pathname + productUrl.search);
+    document
+        .querySelector(".recorded-allergens")
+        ?.scrollIntoView({ block: "start" });
+    const lang = document.documentElement.lang === "en" ? "en" : "ja";
+    const button = document.querySelector(`[data-read-product="${lang}"]`);
+    if (button) {
+        button.onSpeechBlocked = () => {
+            stopSpeech();
+            button.classList.add("needs-attention");
+            const status = document.querySelector("[data-speech-status]");
+            if (status)
+                status.textContent = t("Tap the button to hear the allergens.");
+        };
+        button.click();
+    }
 }
 // After a lookup from the Scan page, open the product page at its photo, past the header and safety notice.
 const scannedKey = "allerscan-scanned";

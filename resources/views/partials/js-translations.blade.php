@@ -28,6 +28,7 @@
     'Select your allergens to highlight matching ingredients as you explore.',
     'Set your preferences',
     'Starting camera…',
+    'Tap the button to hear the allergens.',
     'Try again',
     'Unable to read aloud. Try another voice in Settings.',
     'Unable to refresh your saved products.',

@@ -173,6 +173,18 @@ svg.icon {
 .button.secondary:hover {
     background: var(--mint);
 }
+/* The read-aloud button when the browser needs a tap before it will speak. */
+.button.needs-attention {
+    border-color: var(--warning-ink);
+    color: var(--warning-ink);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning-ink) 25%, transparent);
+    animation: attention-pulse 1.6s ease-in-out infinite;
+}
+@keyframes attention-pulse {
+    50% {
+        box-shadow: 0 0 0 7px color-mix(in srgb, var(--warning-ink) 10%, transparent);
+    }
+}
 .wide {
     width: 100%;
 }

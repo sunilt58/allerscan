@@ -225,11 +225,11 @@ class AiProductResearchTest extends TestCase
         $this->get($page)->assertOk()->assertDontSee('Please photograph the ingredients label');
 
         $lookup->update(['status' => 'not_found']);
-        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertRedirect(route('catalog.show', $product));
-        $this->get($page)->assertRedirect(route('catalog.show', $product));
+        Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE])->assertRedirect(route('catalog.show', ['product' => $product, 'new' => 1]));
+        $this->get($page)->assertRedirect(route('catalog.show', ['product' => $product, 'new' => 1]));
 
         // A signed-in shopper can come back to send a better photo; a guest can't replace this one.
-        $this->get($page.'?label=1')->assertRedirect(route('catalog.show', $product));
+        $this->get($page.'?label=1')->assertRedirect(route('catalog.show', ['product' => $product, 'new' => 1]));
         $this->actingAs(User::factory()->create());
         Livewire::test(AiLookupStatus::class, ['barcode' => self::BARCODE, 'addingLabel' => true])->assertNoRedirect();
         $this->get($page.'?label=1')->assertOk()->assertSee('Please photograph the ingredients label');

@@ -24,7 +24,7 @@ class AiLookupController extends Controller
         }
         $addingLabel = $request->boolean('label') && $lookup->acceptsLabel($request->user());
         if (! $addingLabel && $lookup->isComplete()) {
-            return redirect()->route('catalog.show', $lookup->product);
+            return redirect()->route('catalog.show', ['product' => $lookup->product, 'new' => 1]);
         }
 
         return view('scan-pending', ['lookup' => $lookup, 'addingLabel' => $addingLabel]);
