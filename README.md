@@ -209,6 +209,23 @@ php artisan migrate
 
 Then restart `php artisan dev` or the queue worker.
 
+### Sharing a temporary link
+
+To open your local site on a phone or another computer on any network, share it through Herd's Expose tunnel. The first time, create a free account at [expose.dev](https://expose.dev) and save your token with `expose token YOUR_TOKEN` (`%USERPROFILE%\.config\herd\bin\expose.exe` on Windows).
+
+1. In `.env`, set `APP_DEBUG=false`, then run `php artisan config:clear`. Error pages would otherwise show your code and settings to anyone with the link.
+2. Start the link:
+
+    ```sh
+    expose share https://allerscan.test --dns=true
+    ```
+
+    On Windows, plain `herd share` returns 502 errors because Expose can't resolve `allerscan.test` without `--dns=true`. Copy the **Public URL** it prints (`https://….sharedwithexpose.com`).
+3. Check the link on a phone using mobile data rather than Wi-Fi.
+4. Press **Ctrl + C** to stop sharing. Set `APP_DEBUG=true` and run `php artisan config:clear` again if you want detailed errors back for development.
+
+On the free plan a link lasts 60 minutes and the address changes each time. Your computer must stay on with Herd and the database running. Anyone with the link can reach the whole site, including the `/admin` sign-in, so share it only with people you trust.
+
 ## Code map
 
 - `app/Http/Controllers/CatalogController.php`: search, exact barcode lookup, active product details, and bounded saved-list results.
